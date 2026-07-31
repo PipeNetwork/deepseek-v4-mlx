@@ -174,15 +174,15 @@ from deepseek_v4_mlx.load import load
 from deepseek_v4_mlx.generate import greedy_generate, load_tokenizer
 
 model, args = load("/path/to/this/repo")
-tok = load_tokenizer()          # DeepSeek-V3's tokenizer — see below
+tok = load_tokenizer("/path/to/this/repo")   # bundled — no download
 ids = tok("The capital of France is")["input_ids"]
 print(tok.decode(greedy_generate(model, args, ids, max_new_tokens=32)))
 ```
 
-**The base repo ships no tokenizer** — only `encoding/encoding_dsv4.py`, which renders
-prompt *strings*. DeepSeek-V3's tokenizer is the correct one: same padded `vocab_size`
-129280 over 128815 real tokens, `bos=0`/`eos=1` matching V4's `generation_config.json`,
-and every V4 special token present.
+**The tokenizer is bundled in this repo**, so nothing is fetched at runtime. (The base repo
+shipped no tokenizer at first — only `encoding/encoding_dsv4.py`, a prompt-*string* renderer;
+DeepSeek has since published one. DeepSeek-V3's tokenizer, used here in the interim, produces
+**identical ids** for text and identical special-token ids, so builds made either way agree.)
 
 ## What this port implements
 
@@ -234,6 +234,15 @@ def main():
     os.makedirs(pkg_dst, exist_ok=True)
     for f in glob.glob(os.path.join(PKG_DIR, "*.py")):
         shutil.copy2(f, pkg_dst)
+
+    # Bundle DeepSeek-V3's tokenizer (7.9 MB). V4 ships none, so without this the
+    # build cannot be tokenized without reaching out to a third-party repo at
+    # runtime — network required even when the weights are already local.
+    from huggingface_hub import hf_hub_download
+    for f in ("tokenizer.json", "tokenizer_config.json"):
+        if not os.path.exists(os.path.join(a.src, f)):
+            shutil.copy2(hf_hub_download("deepseek-ai/DeepSeek-V3", f),
+                         os.path.join(a.src, f))
     with open(os.path.join(a.src, "README.md"), "w") as fh:
         fh.write(card)
 

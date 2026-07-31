@@ -30,8 +30,29 @@ def greedy_generate(model, args, prompt_ids, max_new_tokens: int = 32,
     return ids
 
 
-def load_tokenizer(path_or_repo: str = "deepseek-ai/DeepSeek-V3"):
-    """DeepSeek-V4 ships no tokenizer; V3's matches (same padded 129280 vocab,
-    same bos/eos, all V4 special tokens present)."""
+V3_TOKENIZER = "deepseek-ai/DeepSeek-V3"
+
+
+def load_tokenizer(path_or_repo: str | None = None):
+    """Load the tokenizer, preferring one bundled with the build.
+
+    DeepSeek-V4 ships **no tokenizer** — the upstream repo has only
+    ``encoding/encoding_dsv4.py``, which renders prompt *strings* and imports no
+    tokenizer at all. DeepSeek-V3's is the correct one: identical padded
+    ``vocab_size`` 129280 over 128815 real tokens (the remaining 465 ids are
+    untrained padding slots with no token), ``bos=0``/``eos=1`` matching V4's
+    ``generation_config.json``, and every V4 special token present.
+
+    Published builds bundle those files, so pass the model directory and nothing is
+    fetched at runtime. Falling back to the V3 repo keeps older local builds working
+    but needs network and a live third-party repo — prefer the bundled copy.
+    """
     from transformers import AutoTokenizer
-    return AutoTokenizer.from_pretrained(path_or_repo, trust_remote_code=True)
+    import os
+
+    if path_or_repo and os.path.isdir(path_or_repo):
+        if os.path.exists(os.path.join(path_or_repo, "tokenizer.json")):
+            return AutoTokenizer.from_pretrained(path_or_repo, trust_remote_code=True)
+        path_or_repo = None          # local dir without a bundled tokenizer
+    return AutoTokenizer.from_pretrained(path_or_repo or V3_TOKENIZER,
+                                         trust_remote_code=True)

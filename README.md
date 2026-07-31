@@ -196,14 +196,19 @@ this repo. For builds near your memory ceiling, raise the wired limit once per b
 sudo sysctl iogpu.wired_limit_mb=400000   # adjust to your RAM
 ```
 
-### ⚠️ The model ships no tokenizer
+### Tokenizer
 
-The upstream repo contains only `encoding/encoding_dsv4.py`, which renders prompt
-*strings* — it imports no tokenizer at all. **DeepSeek-V3's tokenizer is the correct one**:
-same padded `vocab_size` 129280 over 128,815 real tokens, `bos=0`/`eos=1` matching V4's
-`generation_config.json`, and every V4 special token present (`dspark_noise_token_id`
-128799 lands on a placeholder slot V4 repurposed). Confirmed empirically — misaligned ids
-could not produce coherent output.
+Every published build **bundles the official tokenizer**, so nothing is fetched at runtime —
+`load_tokenizer("<model dir>")` reads it from the build.
+
+Worth knowing if you work from an older local copy: the upstream repo **did not ship a
+tokenizer at first** — only `encoding/encoding_dsv4.py`, which renders prompt *strings* and
+imports no tokenizer at all. DeepSeek has since published `tokenizer.json`. In the interim
+this port used **DeepSeek-V3's**, which is exactly equivalent for text: verified to produce
+**identical ids** on English, code, Chinese, French and emoji, and identical special-token
+ids (`bos=0`, `eos=1`, `<｜User｜>` 128803, `<｜Assistant｜>` 128804). V4's own file simply
+also declares the 465 padding slots (129,280 entries vs V3's 128,815 real tokens).
+`load_tokenizer()` falls back to the V3 repo when a build has no bundled tokenizer.
 
 ---
 
