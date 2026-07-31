@@ -35,7 +35,8 @@ scales for most matmuls, and FP4 `e2m1` packed two-per-byte for the routed exper
 | Indexer (sparse selection) | ✅ 100% span-set + visibility agreement |
 | Sparse attention (gather + sink) | ✅ parity ~2e-07 |
 | MLA attention, prefill | ✅ parity ~2e-06, all 3 layer flavours |
-| Block / model assembly | 🔜 |
+| Block / model assembly | ✅ |
+| **Full model, end to end** | ✅ **parity 1.2e-06, logit correlation 1.0000** |
 | Incremental decode cache | 🔜 |
 | Streaming converter | 🔜 |
 

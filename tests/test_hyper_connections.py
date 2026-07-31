@@ -66,17 +66,42 @@ def main():
     print(f"  comb row sums  in [{c.sum(-1).min():.4f}, {c.sum(-1).max():.4f}]")
     print(f"  comb col sums  in [{c.sum(-2).min():.4f}, {c.sum(-2).max():.4f}]")
 
-    # hc_pre/hc_post round trip: shapes and residual mixing
-    x = mx.array(rng.standard_normal((B, S, HC, D)).astype(np.float32))
-    hc_fn = mx.array(rng.standard_normal((mix_hc, HC * D)).astype(np.float32) * 0.02)
+    # hc_pre / hc_post against NumPy transcriptions of Block.hc_pre / Block.hc_post.
+    # Values, not just shapes: an axis mix-up in hc_post produces the right shape and
+    # stays finite, so a shape assertion alone passes a wrong implementation.
+    x_np = rng.standard_normal((B, S, HC, D)).astype(np.float32)
+    fn_np = (rng.standard_normal((mix_hc, HC * D)) * 0.02).astype(np.float32)
+    x = mx.array(x_np)
+    hc_fn = mx.array(fn_np)
+
+    xf = x_np.reshape(B, S, -1)
+    rsq = 1.0 / np.sqrt((xf ** 2).mean(-1, keepdims=True) + 1e-6)
+    mixes_np = (xf @ fn_np.T) * rsq
+    p_np, po_np, cb_np = ref_split_sinkhorn(mixes_np.reshape(-1, mix_hc), hc_scale, hc_base, HC)
+    p_np = p_np.reshape(B, S, HC); po_np = po_np.reshape(B, S, HC); cb_np = cb_np.reshape(B, S, HC, HC)
+    y_np = (p_np[..., None] * x_np).sum(2)                      # Block.hc_pre
+
     y, post, comb = hc_pre(x, hc_fn, mx.array(hc_scale), mx.array(hc_base), HC, 20, 1e-6, 1e-6)
-    assert y.shape == (B, S, D), y.shape
+    mx.eval(y, post, comb)
+    for name, r, m in (("hc_pre out", y_np, y), ("hc_pre post", po_np, post),
+                       ("hc_pre comb", cb_np, comb)):
+        d = np.abs(np.array(m) - r).max()
+        print(f"  {name:12s} max|Δ| = {d:.3e}")
+        assert d < 5e-5, f"{name}: {d}"
+
+    # Block.hc_post: out[..., k, :] = post[k]*y + sum_j comb[..., j, k] * residual[..., j, :]
+    out_np = po_np[..., None] * y_np[..., None, :] + np.einsum("bsjk,bsjd->bskd", cb_np, x_np)
     out = hc_post(y, x, post, comb)
-    assert out.shape == (B, S, HC, D), out.shape
     mx.eval(out)
-    print(f"  hc_pre  [b,s,{HC},{D}] -> {tuple(y.shape)}")
-    print(f"  hc_post -> {tuple(out.shape)}, finite={bool(mx.all(mx.isfinite(out)).item())}")
-    assert bool(mx.all(mx.isfinite(out)).item())
+    d = np.abs(np.array(out) - out_np).max()
+    print(f"  {'hc_post':12s} max|Δ| = {d:.3e}   shape {tuple(out.shape)}")
+    assert out.shape == (B, S, HC, D)
+    assert d < 5e-5, f"hc_post: {d}"
+
+    # guard the specific axis mix-up: the wrong broadcast indexes residual by k
+    wrong = po_np[..., None] * y_np[..., None, :] + np.einsum("bsjk,bskd->bskd", cb_np, x_np)
+    assert np.abs(wrong - out_np).max() > 1e-3, "test cannot distinguish the two forms"
+    print(f"  (wrong-axis form differs by {np.abs(wrong - out_np).max():.3e} — test is discriminating)")
 
     print("\nHYPER-CONNECTIONS PARITY PASS")
 

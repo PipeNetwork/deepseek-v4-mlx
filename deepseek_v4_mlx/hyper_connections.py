@@ -89,8 +89,15 @@ def hc_post(x: mx.array, residual: mx.array, post: mx.array, comb: mx.array) -> 
     """Expand the sub-layer output back to ``hc`` copies and mix in the residual.
 
     ``x``: [b, s, d]; ``residual``: [b, s, hc, d]; returns [b, s, hc, d].
+
+    Output copy ``k`` is ``post[k]*x + sum_j comb[j, k] * residual[j]`` — residual is
+    indexed by ``j``, the axis being summed, so it must sit on axis 2 of the product
+    (the reference's ``residual.unsqueeze(-2)``). Broadcasting it onto axis 3 instead
+    silently computes ``(sum_j comb[j, k]) * residual[k]``, which has the right shape
+    and stays finite, so only a value comparison catches it.
     """
-    out = post[..., None] * x[..., None, :] + mx.sum(comb[..., None] * residual[..., None, :, :], axis=2)
+    prod = comb[..., None] * residual[..., :, None, :]     # [b, s, j, k, d]
+    out = post[..., None] * x[..., None, :] + mx.sum(prod, axis=2)
     return out.astype(x.dtype)
 
 
