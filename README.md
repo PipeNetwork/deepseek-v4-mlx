@@ -27,11 +27,14 @@ scales for most matmuls, and FP4 `e2m1` packed two-per-byte for the routed exper
 |---|---|
 | FP8 + FP4 → bf16 dequant | ✅ **bit-exact** vs independent decode |
 | Hyper-Connections + Sinkhorn | ✅ parity 1.2e-07 |
-| Config plumbing | 🔜 |
-| YaRN rope / RMSNorm | 🔜 |
-| Compressor / Indexer | 🔜 |
+| Config plumbing | ✅ |
+| RMSNorm / YaRN rope / Hadamard / SwiGLU | ✅ parity ~1e-07 vs reference torch |
+| MoE — hash + scored routing | ✅ parity ~3e-07 vs reference torch |
+| QAT activation fake-quant | ✅ |
+| Compressor (learned KV pooling) | 🔜 |
+| Indexer (sparse selection) | 🔜 |
 | MLA attention + sparse attn | 🔜 |
-| Gate / MoE | 🔜 |
+| Block / model assembly | 🔜 |
 | Streaming converter | 🔜 |
 
 DSpark (speculative decode, layers 40–42) and the MTP head are side-paths off
