@@ -11,20 +11,28 @@ import mlx.nn as nn
 from mlx.utils import tree_flatten
 
 from .config import ModelArgs
-from .convert import is_quant_target
+from .convert import bits_for, is_quant_target
 from .model import Model
 
 
-def quant_predicate(group_size: int):
-    """Quantize exactly the modules the converter did, so the loaded module set
-    matches the checkpoint rather than being inferred."""
+def quant_predicate(group_size: int, bits: int, expert_bits: int | None):
+    """Quantize exactly what the converter did, at the same per-tensor bit width.
+
+    Returning a dict rather than True lets a mixed build load: MLX applies the
+    per-module ``{"group_size", "bits"}`` it returns. Answering plain ``True`` would
+    quantize every module at the top-level ``bits`` and silently mis-read the
+    experts, which are stored at ``expert_bits``.
+    """
     def pred(path, module):
         if not hasattr(module, "to_quantized"):
             return False
         w = getattr(module, "weight", None)
         if w is None:
             return False
-        return is_quant_target(path + ".weight", w.shape[-1], group_size)
+        name = path + ".weight"
+        if not is_quant_target(name, w.shape[-1], group_size):
+            return False
+        return {"group_size": group_size, "bits": bits_for(name, bits, expert_bits)}
     return pred
 
 
@@ -36,7 +44,8 @@ def load(path: str, lazy: bool = False):
     q = cfg.get("quantization")
     if q:
         nn.quantize(model, group_size=q["group_size"], bits=q["bits"],
-                    class_predicate=quant_predicate(q["group_size"]))
+                    class_predicate=quant_predicate(q["group_size"], q["bits"],
+                                                    q.get("expert_bits")))
 
     loaded = set()
     for shard in sorted(glob.glob(os.path.join(path, "*.safetensors"))):

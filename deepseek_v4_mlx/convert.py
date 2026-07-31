@@ -56,6 +56,17 @@ def should_drop(name: str) -> bool:
     return name.startswith("mtp.")
 
 
+def is_routed_expert(out_name: str) -> bool:
+    """The stacked routed-expert matmuls — 98% of all quantized parameters.
+
+    They ship natively as FP4 (16 levels), which 4-bit affine reproduces almost
+    exactly, so precision spent above 4 bits here buys little while costing nearly
+    the whole build size. Everything else is ~5B parameters and effectively free to
+    keep at high precision.
+    """
+    return ".ffn.experts." in out_name and ".shared_experts." not in out_name
+
+
 def is_quant_target(out_name: str, in_dim: int, group_size: int) -> bool:
     if not out_name.endswith(".weight"):
         return False
@@ -64,6 +75,13 @@ def is_quant_target(out_name: str, in_dim: int, group_size: int) -> bool:
         return False
     # the router gate and tid2eid share the `gate` prefix but are not in _QUANT_LEAVES
     return in_dim % group_size == 0
+
+
+def bits_for(out_name: str, bits: int, expert_bits: int | None) -> int:
+    """Per-tensor bit width. ``expert_bits`` splits routed experts from the rest."""
+    if expert_bits is not None and is_routed_expert(out_name):
+        return expert_bits
+    return bits
 
 
 def _collect(tensors: dict) -> dict:
@@ -101,7 +119,8 @@ def _collect(tensors: dict) -> dict:
 
 
 def convert(src: str, dst: str, bits: int | None = None, group_size: int = 64,
-            out_dtype=mx.bfloat16, verbose: bool = True) -> str:
+            out_dtype=mx.bfloat16, verbose: bool = True,
+            expert_bits: int | None = None) -> str:
     os.makedirs(dst, exist_ok=True)
     index = json.load(open(os.path.join(src, "model.safetensors.index.json")))
     weight_map = index["weight_map"]
@@ -134,7 +153,8 @@ def convert(src: str, dst: str, bits: int | None = None, group_size: int = 64,
         converted = _collect(tensors)
         for out_name, arr in converted.items():
             if bits is not None and is_quant_target(out_name, arr.shape[-1], group_size):
-                qw, sc, bi = mx.quantize(arr, group_size=group_size, bits=bits)
+                b = bits_for(out_name, bits, expert_bits)
+                qw, sc, bi = mx.quantize(arr, group_size=group_size, bits=b)
                 base = out_name[: -len(".weight")]
                 items = ((out_name, qw), (base + ".scales", sc), (base + ".biases", bi))
             else:
@@ -152,7 +172,7 @@ def convert(src: str, dst: str, bits: int | None = None, group_size: int = 64,
     flush()
 
     _finalize(dst, out_index, shard_id)
-    _write_config(src, dst, bits, group_size)
+    _write_config(src, dst, bits, group_size, expert_bits)
     _copy_aux(src, dst)
     if verbose:
         print(f"[convert] dropped {dropped} mtp/dspark tensors")
@@ -172,13 +192,16 @@ def _finalize(dst, out_index, n):
               open(os.path.join(dst, "model.safetensors.index.json"), "w"), indent=2)
 
 
-def _write_config(src, dst, bits, group_size):
+def _write_config(src, dst, bits, group_size, expert_bits=None):
     cfg = json.load(open(os.path.join(src, "config.json")))
     # the source quantization_config describes FP8/FP4 weights that no longer exist
     cfg.pop("quantization_config", None)
     cfg.pop("expert_dtype", None)
     if bits is not None:
-        cfg["quantization"] = {"group_size": group_size, "bits": bits}
+        q = {"group_size": group_size, "bits": bits}
+        if expert_bits is not None:
+            q["expert_bits"] = expert_bits
+        cfg["quantization"] = q
     json.dump(cfg, open(os.path.join(dst, "config.json"), "w"), indent=2)
 
 
