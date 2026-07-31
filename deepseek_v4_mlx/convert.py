@@ -38,8 +38,16 @@ _PROJ = {"w1": "gate_proj", "w3": "up_proj", "w2": "down_proj"}
 
 _SHARD_CAP_BYTES = 5_000_000_000
 
-# leaves that get affine-quantized; everything else keeps its source precision
-_QUANT_LEAVES = {"wq_a", "wq_b", "wkv", "wo_a", "wo_b", "w1", "w2", "w3",
+# Leaves that get affine-quantized; everything else keeps its source precision.
+#
+# `wo_a` is deliberately excluded. It is a *block-diagonal* projection — input
+# group g multiplies only block g of the weight — which attention implements by
+# reshaping the weight to [n_groups, o_lora_rank, -1]. After nn.quantize a
+# Linear's `.weight` is the packed uint32 tensor, so that reshape would carve up
+# packed bytes rather than logical weights. Keeping it unquantized costs ~1.4B
+# parameters (about 2% of a 4-bit build) and keeps the reshape meaningful. Moving
+# it to a SwitchLinear would recover that, at the cost of a layout change.
+_QUANT_LEAVES = {"wq_a", "wq_b", "wkv", "wo_b", "w1", "w2", "w3",
                  "gate_proj", "up_proj", "down_proj", "embed", "head"}
 
 

@@ -37,8 +37,25 @@ scales for most matmuls, and FP4 `e2m1` packed two-per-byte for the routed exper
 | MLA attention, prefill | ✅ parity ~2e-06, all 3 layer flavours |
 | Block / model assembly | ✅ |
 | **Full model, end to end** | ✅ **parity 1.2e-06, logit correlation 1.0000** |
+| Streaming converter (FP8/FP4 → MLX) | ✅ exact 1328/1328 parameter coverage |
+| **Real weights, 4-bit** | ✅ **runs — 151 GB, coherent output** |
 | Incremental decode cache | 🔜 |
-| Streaming converter | 🔜 |
+| Quant sweep + upload | 🔜 |
+
+### Real-weight check (4-bit, 151 GB)
+
+```
+'The capital of France is'        -> ' Paris' (24.3)
+'The capital of Japan is'         -> ' Tokyo' (23.4)
+'The chemical symbol for gold is' -> ' Au'    (23.2)
+'def fibonacci(n):'               -> ' if'    (22.2)
+```
+
+**Tokenizer.** The repo ships no tokenizer — only `encoding/encoding_dsv4.py`, which
+renders prompt *strings*. DeepSeek-V3's tokenizer is the right one: same padded
+`vocab_size` 129280 over 128815 real tokens, `bos=0`/`eos=1` matching V4's
+`generation_config.json`, and every V4 special token present. Confirmed empirically —
+misaligned ids could not produce the answers above.
 
 All parity figures are against DeepSeek's own `inference/model.py`, executed
 directly — only the TileLang kernels are substituted, by transcriptions written
