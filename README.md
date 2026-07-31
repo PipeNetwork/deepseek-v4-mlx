@@ -196,6 +196,27 @@ this repo. For builds near your memory ceiling, raise the wired limit once per b
 sudo sysctl iogpu.wired_limit_mb=400000   # adjust to your RAM
 ```
 
+### Chat, thinking modes and tool calls
+
+V4 is a *reasoning* model. Raw completion works but bypasses the chat protocol, which
+lives in DeepSeek's `encoding_dsv4.py` — vendored into the package so builds are
+self-contained.
+
+```python
+from deepseek_v4_mlx.chat import chat
+
+out = chat(model, args, tok, [{"role": "user", "content": "Is 91 prime?"}],
+           thinking_mode="thinking", reasoning_effort="low", max_new_tokens=256)
+print(out["reasoning_content"])   # "... Check 7: 7 * 13 = 91. Yes, divisible by 7 ..."
+print(out["content"])             # "No, 91 is not prime. It is composite because 7 x 13 = 91."
+```
+
+`thinking_mode="chat"` ends the prompt `<｜Assistant｜></think>` and answers directly;
+`"thinking"` ends it `<｜Assistant｜><think>` so the model reasons first.
+`reasoning_effort` (`low`/`high`/`max`) applies only to thinking mode. The result splits
+`reasoning_content` from `content` and carries `tool_calls` in OpenAI format — and stays
+split even when generation is truncated.
+
 ### Tokenizer
 
 Every published build **bundles the official tokenizer**, so nothing is fetched at runtime —

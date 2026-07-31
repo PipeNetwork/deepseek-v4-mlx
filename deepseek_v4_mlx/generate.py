@@ -47,12 +47,31 @@ def load_tokenizer(path_or_repo: str | None = None):
     fetched at runtime. Falling back to the V3 repo keeps older local builds working
     but needs network and a live third-party repo — prefer the bundled copy.
     """
-    from transformers import AutoTokenizer
+    from transformers import AutoTokenizer, PreTrainedTokenizerFast
+    import json
     import os
 
     if path_or_repo and os.path.isdir(path_or_repo):
-        if os.path.exists(os.path.join(path_or_repo, "tokenizer.json")):
-            return AutoTokenizer.from_pretrained(path_or_repo, trust_remote_code=True)
+        tk = os.path.join(path_or_repo, "tokenizer.json")
+        if os.path.exists(tk):
+            # Load the tokenizer file directly. AutoTokenizer.from_pretrained on a
+            # build directory reads config.json first and raises on the unknown
+            # `deepseek_v4` model_type — so it cannot be used here at all.
+            kw = {}
+            cfg = os.path.join(path_or_repo, "tokenizer_config.json")
+            if os.path.exists(cfg):
+                c = json.load(open(cfg))
+                for k in ("bos_token", "eos_token", "pad_token", "unk_token"):
+                    v = c.get(k)
+                    if isinstance(v, dict):
+                        v = v.get("content")
+                    if v:
+                        kw[k] = v
+                for k in ("add_bos_token", "add_eos_token", "model_max_length",
+                          "clean_up_tokenization_spaces"):
+                    if k in c and c[k] is not None:
+                        kw[k] = c[k]
+            return PreTrainedTokenizerFast(tokenizer_file=tk, **kw)
         path_or_repo = None          # local dir without a bundled tokenizer
     return AutoTokenizer.from_pretrained(path_or_repo or V3_TOKENIZER,
                                          trust_remote_code=True)
