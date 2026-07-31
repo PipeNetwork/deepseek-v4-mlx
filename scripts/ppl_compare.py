@@ -37,9 +37,21 @@ def paired_bootstrap(nll_a, nll_b, tok, n=N_BOOT, seed=0):
 
 def main():
     res = json.load(open(RES))
-    names = sorted(res, key=lambda n: int("".join(c for c in n if c.isdigit()) or 0))
+    all_names = sorted(res, key=lambda n: int("".join(c for c in n if c.isdigit()) or 0))
+
+    # A build that has collapsed (degenerate output) is not on the same scale as the
+    # others; pairing it produces ratios of ~0 that crowd out the real comparisons.
+    # Report it separately rather than ranking it.
+    BROKEN = 100.0
+    names = [n for n in all_names if res[n]["perplexity"] < BROKEN]
+    broken = [n for n in all_names if res[n]["perplexity"] >= BROKEN]
+    if broken:
+        print("EXCLUDED — collapsed, not comparable:")
+        for n in broken:
+            print(f"  {n:32s} ppl {res[n]['perplexity']:,.1f}")
+        print()
     if len(names) < 2:
-        raise SystemExit(f"need >=2 builds in {RES}, have {names}")
+        raise SystemExit(f"need >=2 usable builds in {RES}, have {names}")
 
     print(f"corpus: {res[names[0]]['tokens']:,} tokens in "
           f"{res[names[0]]['windows']} windows of {res[names[0]]['seq_len']}\n")
