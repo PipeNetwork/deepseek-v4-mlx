@@ -81,3 +81,33 @@ class Indexer(nn.Module):
         picked_vis = mx.take_along_axis(
             mx.broadcast_to(vis[None], (bsz, seqlen, nb)), idx, axis=-1)
         return mx.where(picked_vis, idx + offset, mx.array(-1, mx.int32))
+
+    def step(self, x: mx.array, qr: mx.array, cos: mx.array, sin: mx.array,
+             pos: int, cache, offset: int):
+        """Decode one token: extend the compressed index, then pick top-k spans."""
+        rd = self.rope_head_dim
+        bsz = x.shape[0]
+
+        pooled = self.compressor.step(x, pos, cache.idx_comp, cos, sin)
+        if pooled is not None:
+            cache._adopt(pooled.dtype)
+            cache.idx_kv[:, pos // self.compress_ratio] = pooled[:, 0]
+
+        nb = (pos + 1) // self.compress_ratio
+        if nb <= 0:
+            return None
+
+        q = self.wq_b(qr).reshape(bsz, 1, self.n_heads, self.head_dim)
+        rot = apply_rotary_emb(q[..., -rd:], cos[pos:pos + 1], sin[pos:pos + 1])
+        q = mx.concatenate([q[..., :-rd], rot], axis=-1)
+        q = fake_quant_fp4(hadamard_transform(q), 32)
+
+        kv = cache.idx_kv[:, :nb]
+        w = self.weights_proj(x) * (self.softmax_scale * self.n_heads ** -0.5)
+        scores = mx.einsum("bshd,btd->bsht", q.astype(mx.float32), kv.astype(mx.float32))
+        scores = mx.maximum(scores, 0.0) * w[..., None].astype(mx.float32)
+        scores = mx.sum(scores, axis=2)                        # [b, 1, nb]
+
+        k = min(self.index_topk, nb)
+        idx = mx.argpartition(-scores, k - 1, axis=-1)[..., :k].astype(mx.int32)
+        return idx + offset

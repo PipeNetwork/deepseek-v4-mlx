@@ -53,11 +53,12 @@ class Block(nn.Module):
         self.hc_attn_scale = mx.zeros((3,), dtype=mx.float32)
         self.hc_ffn_scale = mx.zeros((3,), dtype=mx.float32)
 
-    def __call__(self, x: mx.array, input_ids: mx.array | None = None) -> mx.array:
+    def __call__(self, x: mx.array, input_ids: mx.array | None = None,
+                 cache=None) -> mx.array:
         residual = x
         h, post, comb = hc_pre(x, self.hc_attn_fn, self.hc_attn_scale, self.hc_attn_base,
                                self.hc_mult, self.hc_iters, self.norm_eps, self.hc_eps)
-        h = self.attn(self.attn_norm(h))
+        h = self.attn(self.attn_norm(h), cache)
         x = hc_post(h, residual, post, comb)
 
         residual = x
@@ -83,13 +84,14 @@ class Model(nn.Module):
         self.hc_head_base = mx.zeros((args.hc_mult,), dtype=mx.float32)
         self.hc_head_scale = mx.zeros((1,), dtype=mx.float32)
 
-    def __call__(self, input_ids: mx.array, last_logit_only: bool = False) -> mx.array:
+    def __call__(self, input_ids: mx.array, last_logit_only: bool = False,
+                 cache=None) -> mx.array:
         h = self.embed(input_ids)
         # the four Hyper-Connection streams start as identical copies
         h = mx.broadcast_to(h[:, :, None, :], (*h.shape[:2], self.hc_mult, h.shape[-1]))
 
-        for layer in self.layers:
-            h = layer(h, input_ids)
+        for i, layer in enumerate(self.layers):
+            h = layer(h, input_ids, cache[i] if cache is not None else None)
 
         h = hc_head(h, self.hc_head_fn, self.hc_head_scale, self.hc_head_base,
                     self.args.norm_eps, self.args.hc_eps)

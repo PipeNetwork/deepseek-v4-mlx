@@ -39,7 +39,8 @@ scales for most matmuls, and FP4 `e2m1` packed two-per-byte for the routed exper
 | **Full model, end to end** | ✅ **parity 1.2e-06, logit correlation 1.0000** |
 | Streaming converter (FP8/FP4 → MLX) | ✅ exact 1328/1328 parameter coverage |
 | **Real weights, 4-bit** | ✅ **runs — 151 GB, coherent output** |
-| Incremental decode cache | 🔜 |
+| Incremental decode cache | ✅ decode == prefill to ~5e-07 |
+| **Generation** | ✅ **8.9 tok/s on the 304B 4-bit build** |
 | Quant sweep + upload | 🔜 |
 
 ### Real-weight check (4-bit, 151 GB)
@@ -50,6 +51,15 @@ scales for most matmuls, and FP4 `e2m1` packed two-per-byte for the routed exper
 'The chemical symbol for gold is' -> ' Au'    (23.2)
 'def fibonacci(n):'               -> ' if'    (22.2)
 ```
+
+```text
+> The capital of France is
+Paris. The capital of Spain is Madrid. The capital of Italy is Rome. The capital of Germany
+
+> Q: What is 15 times 4?
+A: 15 times 4 is 60. The answer is 60.
+```
+<sub>— greedy decode, 4-bit build, ~8.9 tok/s on an M3 Ultra.</sub>
 
 **Tokenizer.** The repo ships no tokenizer — only `encoding/encoding_dsv4.py`, which
 renders prompt *strings*. DeepSeek-V3's tokenizer is the right one: same padded

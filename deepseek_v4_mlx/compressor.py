@@ -103,11 +103,52 @@ class Compressor(nn.Module):
         rot = apply_rotary_emb(kv[..., -rd:], c, s)
         kv = mx.concatenate([kv[..., :-rd], rot], axis=-1)
 
+        return self._finish(kv, rd)
+
+    def _finish(self, kv: mx.array, rd: int) -> mx.array:
         # QAT simulation: the indexer's compressor rotates then fakes FP4 over the
         # whole vector; the attention compressor fakes FP8 on the non-rope half only.
         if self.rotate:
             kv = hadamard_transform(kv)
-            kv = fake_quant_fp4(kv, 32)
+            return fake_quant_fp4(kv, 32)
+        return fake_quant_kv(kv, rd, 64)
+
+    def step(self, x: mx.array, pos: int, cache, cos: mx.array, sin: mx.array):
+        """Decode one token. Returns the pooled entry when ``pos`` closes a span.
+
+        ``x`` is [b, 1, dim]. Between span boundaries this only accumulates state
+        and returns ``None`` — the caller writes nothing to the KV buffer.
+        """
+        ratio, d, rd = self.compress_ratio, self.head_dim, self.rope_head_dim
+        dtype = x.dtype
+        xf = x.astype(mx.float32)
+        kv = self.wkv(xf)[:, 0]                       # [b, coff*d]
+        score = self.wgate(xf)[:, 0] + self.ape[pos % ratio]
+
+        if self.overlap:
+            cache.write(ratio + pos % ratio, kv, score)
         else:
-            kv = fake_quant_kv(kv, rd, 64)
-        return kv
+            cache.write(pos % ratio, kv, score)
+
+        if (pos + 1) % ratio != 0:
+            return None
+
+        if self.overlap:
+            # first half of the channels from the previous span, second half from this
+            kv_s = mx.concatenate([cache.kv_state[:, :ratio, :d],
+                                   cache.kv_state[:, ratio:, d:]], axis=1)
+            sc_s = mx.concatenate([cache.score_state[:, :ratio, :d],
+                                   cache.score_state[:, ratio:, d:]], axis=1)
+        else:
+            kv_s, sc_s = cache.kv_state, cache.score_state
+
+        pooled = mx.sum(kv_s * mx.softmax(sc_s, axis=1), axis=1, keepdims=True)
+        if self.overlap:
+            cache.shift()
+
+        pooled = self.norm(pooled.astype(dtype))
+        # the span's rope position is its first token
+        p = pos + 1 - ratio
+        rot = apply_rotary_emb(pooled[..., -rd:], cos[p:p + 1], sin[p:p + 1])
+        pooled = mx.concatenate([pooled[..., :-rd], rot], axis=-1)
+        return self._finish(pooled, rd)

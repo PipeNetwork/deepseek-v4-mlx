@@ -11,8 +11,10 @@ Shape of one layer:
 * the output has the rotary embedding applied **in reverse** before a grouped
   low-rank projection (``wo_a`` per group, then a shared ``wo_b``).
 
-Only the prefill path is implemented. Decode reuses the same math against a rolling
-cache and is added with the cache object.
+Both paths live here. ``__call__`` prefills a whole sequence and, given a cache,
+leaves it in the state decode would have produced; ``step`` decodes one token
+against that cache. They share the q/kv/output projections so the two cannot drift
+apart.
 """
 
 from __future__ import annotations
@@ -92,7 +94,75 @@ class Attention(nn.Module):
                                                         factor, bf, bs)
         return self._cos[:seqlen], self._sin[:seqlen]
 
-    def __call__(self, x: mx.array) -> mx.array:
+    def _project_q(self, x, cos, sin, pos0: int):
+        """Shared query path: low-rank, weightless per-head RMS, rope."""
+        bsz, seqlen, _ = x.shape
+        rd = self.rope_head_dim
+        qr = self.q_norm(self.wq_a(x))
+        q = self.wq_b(qr).reshape(bsz, seqlen, self.n_heads, self.head_dim)
+        qf = q.astype(mx.float32)
+        q = (qf * mx.rsqrt(mx.mean(mx.square(qf), axis=-1, keepdims=True) + self.eps)).astype(q.dtype)
+        c, s = cos[pos0:pos0 + seqlen], sin[pos0:pos0 + seqlen]
+        q = mx.concatenate([q[..., :-rd], apply_rotary_emb(q[..., -rd:], c, s)], axis=-1)
+        return q, qr
+
+    def _project_kv(self, x, cos, sin, pos0: int):
+        """Shared KV path: single MLA vector, rope on the tail, FP8 on the rest."""
+        rd = self.rope_head_dim
+        seqlen = x.shape[1]
+        kv = self.kv_norm(self.wkv(x))
+        c, s = cos[pos0:pos0 + seqlen], sin[pos0:pos0 + seqlen]
+        kv = mx.concatenate([kv[..., :-rd], apply_rotary_emb(kv[..., -rd:], c, s)], axis=-1)
+        return fake_quant_kv(kv, rd, 64)
+
+    def _out(self, o, cos, sin, pos0: int, bsz: int, seqlen: int, dtype):
+        """Inverse rope, then the grouped low-rank projection.
+
+        ``dtype`` is the caller's working precision — hardcoding bf16 here silently
+        downcasts an fp32 forward.
+        """
+        rd = self.rope_head_dim
+        c, s = cos[pos0:pos0 + seqlen], sin[pos0:pos0 + seqlen]
+        o = mx.concatenate([o[..., :-rd], apply_rotary_emb(o[..., -rd:], c, s, inverse=True)],
+                           axis=-1)
+        o = o.reshape(bsz, seqlen, self.n_groups, -1)
+        wo_a = self.wo_a.weight.reshape(self.n_groups, self.o_lora_rank, -1)
+        o = mx.einsum("bsgd,grd->bsgr", o.astype(mx.float32), wo_a.astype(mx.float32))
+        return self.wo_b(o.reshape(bsz, seqlen, -1).astype(dtype))
+
+    def step(self, x: mx.array, cache) -> mx.array:
+        """Decode one token against ``cache``. ``x`` is [b, 1, dim]."""
+        bsz = x.shape[0]
+        pos = cache.offset
+        cos, sin = self._freqs(pos + 1)
+
+        q, qr = self._project_q(x, cos, sin, pos)
+        kv = self._project_kv(x, cos, sin, pos)
+        cache.put_window(pos, kv[:, 0])
+
+        idxs = cache.window_idxs(pos)[None, None, :]
+        if self.compress_ratio:
+            if self.indexer is not None:
+                cidx = self.indexer.step(x, qr, cos, sin, pos, cache, self.window_size)
+            else:
+                ci = cache.compressed_idxs(pos)
+                cidx = ci[None, None, :] if ci.size else None
+            pooled = self.compressor.step(x, pos, cache.comp, cos, sin)
+            if pooled is not None:
+                cache.put_compressed(pos // self.compress_ratio, pooled[:, 0])
+            if cidx is not None and cidx.shape[-1] > 0:
+                idxs = mx.concatenate([mx.broadcast_to(idxs, (bsz, 1, idxs.shape[-1])),
+                                       mx.broadcast_to(cidx, (bsz, 1, cidx.shape[-1]))], axis=-1)
+
+        idxs = mx.broadcast_to(idxs, (bsz, 1, idxs.shape[-1]))
+        o = sparse_attn(q, cache.kv, self.attn_sink, idxs, self.softmax_scale)
+        out = self._out(o, cos, sin, pos, bsz, 1, x.dtype)
+        cache.offset = pos + 1
+        return out
+
+    def __call__(self, x: mx.array, cache=None) -> mx.array:
+        if cache is not None and x.shape[1] == 1 and cache.offset > 0:
+            return self.step(x, cache)
         bsz, seqlen, _ = x.shape
         rd = self.rope_head_dim
         cos, sin = self._freqs(seqlen)
@@ -128,12 +198,42 @@ class Attention(nn.Module):
 
         o = sparse_attn(q, kv, self.attn_sink, idxs, self.softmax_scale)
 
-        # positional rotation is *undone* on the way out
-        o = mx.concatenate([o[..., :-rd], apply_rotary_emb(o[..., -rd:], cos, sin, inverse=True)],
-                           axis=-1)
+        if cache is not None:
+            self._seed_cache(cache, x, kv, seqlen, cos, sin)
 
-        # grouped low-rank output projection
-        o = o.reshape(bsz, seqlen, self.n_groups, -1)
-        wo_a = self.wo_a.weight.reshape(self.n_groups, self.o_lora_rank, -1)
-        o = mx.einsum("bsgd,grd->bsgr", o.astype(mx.float32), wo_a.astype(mx.float32))
-        return self.wo_b(o.reshape(bsz, seqlen, -1).astype(x.dtype))
+        return self._out(o, cos, sin, 0, bsz, seqlen, x.dtype)
+
+    def _seed_cache(self, cache, x, kv, seqlen, cos, sin):
+        """Leave the cache in exactly the state decode would have produced.
+
+        Prefill pools spans in one shot, so the compressors' rolling state has to be
+        replayed. Replay starts at the **last complete span**, not merely at the
+        remainder: for overlapping (ratio-4) compressors, closing that span is what
+        moves it into the "previous span" half of the state, which the next pooling
+        reads. Starting at the remainder would leave that half empty and quietly
+        change the first few decoded tokens.
+
+        Slots beyond the replayed remainder keep stale values, which is harmless —
+        a span only closes once every slot in the current half has been rewritten.
+        """
+        cache.put_window_prefill(kv[:, :seqlen])
+        if not self.compress_ratio:
+            cache.offset = seqlen
+            return
+
+        ratio = self.compress_ratio
+        n_span = seqlen // ratio
+        if n_span:
+            cache.put_compressed_prefill(kv[:, seqlen:seqlen + n_span])
+            if self.indexer is not None:
+                idx_kv = self.indexer.compressor(x, cos, sin)
+                if idx_kv is not None:
+                    cache._adopt(idx_kv.dtype)
+                    cache.idx_kv[:, :idx_kv.shape[1]] = idx_kv
+
+        start = max(0, (n_span - 1) * ratio)
+        for p in range(start, seqlen):
+            self.compressor.step(x[:, p:p + 1], p, cache.comp, cos, sin)
+            if self.indexer is not None:
+                self.indexer.compressor.step(x[:, p:p + 1], p, cache.idx_comp, cos, sin)
+        cache.offset = seqlen
