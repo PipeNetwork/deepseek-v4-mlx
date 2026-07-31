@@ -68,6 +68,9 @@ class ModelArgs:
     hc_sinkhorn_iters: int = 20
     hc_eps: float = 1e-6
 
+    # REAP: experts kept in the *scored* layers (None = unpruned)
+    reap_kept_experts: int | None = None
+
     # side-paths dropped for inference (kept for provenance)
     n_mtp_layers: int = 0
     dspark_block_size: int = 0
@@ -86,6 +89,19 @@ class ModelArgs:
     def is_hash_layer(self, layer_id: int) -> bool:
         """First ``n_hash_layers`` route experts by token-id lookup, not by score."""
         return layer_id < self.n_hash_layers
+
+    def n_experts_for(self, layer_id: int) -> int:
+        """Routed-expert count for a layer — REAP prunes only the scored layers.
+
+        Hash layers index a fixed ``tid2eid`` table, so dropping an expert there
+        would leave table entries pointing at nothing. They keep the full set, and
+        a pruned checkpoint therefore has *two* expert counts. Storing one global
+        ``n_routed_experts`` would silently build the hash layers too small and
+        load garbage into them.
+        """
+        if self.reap_kept_experts and not self.is_hash_layer(layer_id):
+            return self.reap_kept_experts
+        return self.n_routed_experts
 
     @classmethod
     def from_dict(cls, c: dict) -> "ModelArgs":
@@ -125,6 +141,7 @@ class ModelArgs:
             hc_mult=_get(c, "hc_mult", default=4),
             hc_sinkhorn_iters=_get(c, "hc_sinkhorn_iters", default=20),
             hc_eps=_get(c, "hc_eps", default=1e-6),
+            reap_kept_experts=(c.get("reap") or {}).get("kept_experts"),
             n_mtp_layers=_get(c, "num_nextn_predict_layers", "n_mtp_layers", default=0),
             dspark_block_size=_get(c, "dspark_block_size", default=0),
             dspark_target_layer_ids=tuple(_get(c, "dspark_target_layer_ids", default=()) or ()),

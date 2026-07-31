@@ -59,11 +59,12 @@ class Gate(nn.Module):
         self.score_func = args.score_func
         self.route_scale = args.route_scale
         self.hash = args.is_hash_layer(layer_id)
-        self.weight = mx.zeros((args.n_routed_experts, args.dim))
+        n_exp = args.n_experts_for(layer_id)
+        self.weight = mx.zeros((n_exp, args.dim))
         if self.hash:
             self.tid2eid = mx.zeros((args.vocab_size, args.n_activated_experts), dtype=mx.int32)
         else:
-            self.bias = mx.zeros((args.n_routed_experts,), dtype=mx.float32)
+            self.bias = mx.zeros((n_exp,), dtype=mx.float32)
 
     def __call__(self, x: mx.array, input_ids: mx.array | None = None):
         scores = x.astype(mx.float32) @ self.weight.astype(mx.float32).T
@@ -102,8 +103,8 @@ class MoE(nn.Module):
         self.dim = args.dim
         self.gate = Gate(layer_id, args)
         act = ClampedSwiGLU(args.swiglu_limit)
-        self.experts = SwitchGLU(args.dim, args.moe_inter_dim, args.n_routed_experts,
-                                 activation=act)
+        self.experts = SwitchGLU(args.dim, args.moe_inter_dim,
+                                 args.n_experts_for(layer_id), activation=act)
         self.shared_experts = SharedExpert(args.dim, args.moe_inter_dim, args.swiglu_limit)
 
     def __call__(self, x: mx.array, input_ids: mx.array | None = None) -> mx.array:
