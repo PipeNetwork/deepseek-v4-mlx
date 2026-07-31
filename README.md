@@ -1,0 +1,49 @@
+# DeepSeek-V4 · MLX
+
+MLX (Apple Silicon) port of **[deepseek-ai/DeepSeek-V4-Flash-0731](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731)**
+— a 304B-total sparse-MoE model whose `deepseek_v4` architecture is in **no** current
+runtime: not `mlx-lm` (which has `deepseek`, `_v2`, `_v3`, `_v32`), not `transformers`.
+
+## What is new in V4
+
+Beyond DeepSeek-V3.2, V4 adds several mechanisms that need implementing from scratch:
+
+| Mechanism | Config | Notes |
+|---|---|---|
+| **Hyper-Connections** | `hc_mult: 4`, `hc_sinkhorn_iters: 20` | the residual stream carries **4 parallel copies**; each sub-layer reduces 4→1 and expands 1→4, mixed by a Sinkhorn-normalized combination matrix |
+| **Hash-routed experts** | `num_hash_layers: 3` | the first 3 MoE layers pick experts from a `tid2eid[vocab, 6]` lookup on the **token id**, not from scores |
+| **KV compression** | `compress_ratios` (4/128 alternating) | learned gated pooling over consecutive tokens, with overlapping windows at ratio 4 |
+| **Sparse-attention indexer** | `index_topk: 512` | scores compressed KV to select which positions attention may read |
+| **Grouped output LoRA** | `o_groups: 8`, `o_lora_rank: 1024` | V3 had a q-LoRA only |
+| **sqrtsoftplus routing** | `scoring_func` | `sqrt(softplus(x))` instead of softmax/sigmoid |
+| **Clamped SwiGLU** | `swiglu_limit: 10.0` | |
+
+The checkpoint is also **doubly pre-quantized**: FP8 `e4m3` with `e8m0` 128×128 block
+scales for most matmuls, and FP4 `e2m1` packed two-per-byte for the routed experts.
+
+## Status
+
+| Component | State |
+|---|---|
+| FP8 + FP4 → bf16 dequant | ✅ **bit-exact** vs independent decode |
+| Hyper-Connections + Sinkhorn | ✅ parity 1.2e-07 |
+| Config plumbing | 🔜 |
+| YaRN rope / RMSNorm | 🔜 |
+| Compressor / Indexer | 🔜 |
+| MLA attention + sparse attn | 🔜 |
+| Gate / MoE | 🔜 |
+| Streaming converter | 🔜 |
+
+DSpark (speculative decode, layers 40–42) and the MTP head are side-paths off
+`forward_spec` and are not required for standard generation; they are out of scope
+for the first working build.
+
+## Tests
+
+```bash
+python tests/test_hyper_connections.py   # vs NumPy transcription of the TileLang kernel
+python tests/test_dequant.py             # vs from-first-principles byte decode
+```
+
+Reference implementation (`inference/model.py`, `kernel.py`, `convert.py`) is vendored
+under `reference/` — it is the spec these ports are validated against.
