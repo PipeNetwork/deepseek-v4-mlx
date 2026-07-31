@@ -19,16 +19,19 @@ REPO_OWNER = "pipenetwork"
 BASE = "deepseek-ai/DeepSeek-V4-Flash-0731"
 PKG_DIR = os.path.join(os.path.dirname(__file__), "..", "deepseek_v4_mlx")
 
-VARIANTS = ["8bit", "6bit", "4bit"]
-SIZES = {"8bit": "~303 GB", "6bit": "~233 GB", "4bit": "~162 GB"}
+VARIANTS = ["8bit", "6bit", "mixed-4_8bit", "4bit"]
+SIZES = {"8bit": "~303 GB", "6bit": "~233 GB", "mixed-4_8bit": "~165 GB", "4bit": "~162 GB"}
 NOTES = {
     "8bit": "highest fidelity",
-    "6bit": "recommended — best measured quality per byte",
-    "4bit": "smallest; measurably worse than 6-bit (+4.6% perplexity)",
+    "6bit": "+0.6% vs 8-bit for 70 GB less",
+    "mixed-4_8bit": "**recommended** — 4-bit experts, 8-bit everything else",
+    "4bit": "smallest; +5.2% vs 8-bit",
 }
-# wikitext-2-raw-v1 test, 199,485 tokens, identical windows per build.
-# Filled from scripts/ppl_large.py; None until measured.
-PPL = {"8bit": None, "6bit": 6.0260, "4bit": 6.3005}
+# wikitext-2-raw-v1 test, 199,485 tokens, identical windows for every build.
+# Measured by scripts/ppl_large.py; differences established by paired bootstrap.
+PPL = {"8bit": 5.9878, "6bit": 6.0260, "mixed-4_8bit": 6.1262, "4bit": 6.3005}
+# local build-dir suffix -> published variant name
+DIRNAME = {"mixed-4_8bit": "mixed-e4"}
 
 
 def _dir_size_gb(path):
@@ -41,7 +44,7 @@ def measured_sizes(src):
     sizes = dict(SIZES)
     root = os.path.dirname(os.path.abspath(src))
     for v in VARIANTS:
-        d = os.path.join(root, f"DeepSeek-V4-Flash-{v}")
+        d = os.path.join(root, f"DeepSeek-V4-Flash-{DIRNAME.get(v, v)}")
         if os.path.isdir(d):
             gb = _dir_size_gb(d)
             if gb > 0:
@@ -49,8 +52,15 @@ def measured_sizes(src):
     return sizes
 
 
+def _precision(name):
+    if name.startswith("mixed-"):
+        e, o = name[len("mixed-"):].replace("bit", "").split("_")
+        return (f"quantized with **{e}-bit routed experts and {o}-bit everything else** "
+                f"(affine group quant, group size 64)")
+    return f"quantized to **{name.replace('bit', '')}-bit** (affine group quant, group size 64)"
+
+
 def model_card(name, sizes):
-    bits = name.replace("bit", "")
     rows = "\n".join(
         f"| [{v}](https://huggingface.co/{REPO_OWNER}/DeepSeek-V4-Flash-MLX-{v}) | {sizes[v]} | "
         + (f"{PPL[v]:.4f} |" if PPL.get(v) else "— |")
@@ -73,7 +83,7 @@ tags:
 # DeepSeek-V4-Flash-MLX-{name}
 
 MLX (Apple Silicon) conversion of [{BASE}](https://huggingface.co/{BASE}),
-quantized to **{bits}-bit** (affine group quant, group size 64).
+{_precision(name)}.
 
 **Code / loader:** [github.com/PipeNetwork/deepseek-v4-mlx](https://github.com/PipeNetwork/deepseek-v4-mlx)
 
@@ -92,8 +102,26 @@ reference implementation.
 Perplexity is teacher-forced over **wikitext-2-raw-v1 test**, 199,485 tokens in 195
 windows of 1024 — identical windows for every build. Differences are established by
 a **paired** bootstrap over shared windows, which removes window-difficulty variance:
-independent intervals for 4- and 6-bit overlap almost entirely and settle nothing,
-while the paired interval is ~10x tighter.
+independent intervals overlap almost entirely and settle nothing, while the paired
+interval is ~10x tighter. Every gap quoted here is significant at 95%.
+
+### Why `mixed-4_8bit` is the recommended build
+
+The routed experts are **98.1%** of all quantized parameters, and they ship natively
+as FP4. Keeping them at 4 bits while raising everything else — attention,
+embeddings, shared experts, about 5B parameters — to 8 bits costs **3 GB** and
+recovers **56%** of the gap between 4-bit and 8-bit. Per parameter, the non-expert
+weights are roughly 50x more quantization-sensitive.
+
+Two variants were built, measured, and **not** published:
+
+* **group-size 32** (matching FP4's native 32-value scale blocks) is 0.5% *worse*
+  than group 64 and 18 GB larger. Finer scaling improves raw tensor reconstruction
+  but not prediction — the mismatch is that FP4's levels are non-uniform while
+  affine's are evenly spaced, which no group size fixes.
+* **3-bit experts** collapse the model entirely (perplexity 1.4e7, degenerate token
+  loops). 4-bit sits just above a cliff for this checkpoint, not in the middle of a
+  gentle curve.
 
 ## ⚠️ Loading requires the bundled loader
 
