@@ -31,11 +31,17 @@ scales for most matmuls, and FP4 `e2m1` packed two-per-byte for the routed exper
 | RMSNorm / YaRN rope / Hadamard / SwiGLU | ✅ parity ~1e-07 vs reference torch |
 | MoE — hash + scored routing | ✅ parity ~3e-07 vs reference torch |
 | QAT activation fake-quant | ✅ |
-| Compressor (learned KV pooling) | 🔜 |
-| Indexer (sparse selection) | 🔜 |
-| MLA attention + sparse attn | 🔜 |
+| Compressor (learned KV pooling) | ✅ parity ~5e-07, all 4 variants |
+| Indexer (sparse selection) | ✅ 100% span-set + visibility agreement |
+| Sparse attention (gather + sink) | ✅ parity ~2e-07 |
+| MLA attention, prefill | ✅ parity ~2e-06, all 3 layer flavours |
 | Block / model assembly | 🔜 |
+| Incremental decode cache | 🔜 |
 | Streaming converter | 🔜 |
+
+All parity figures are against DeepSeek's own `inference/model.py`, executed
+directly — only the TileLang kernels are substituted, by transcriptions written
+from their published descriptions.
 
 DSpark (speculative decode, layers 40–42) and the MTP head are side-paths off
 `forward_spec` and are not required for standard generation; they are out of scope
