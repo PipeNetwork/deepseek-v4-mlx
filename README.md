@@ -4,7 +4,7 @@ Run **[deepseek-ai/DeepSeek-V4-Flash-0731](https://huggingface.co/deepseek-ai/De
 — a **304B-parameter** sparse-MoE model — on Apple Silicon with [MLX](https://github.com/ml-explore/mlx).
 
 <p>
-<a href="https://huggingface.co/pipenetwork"><img alt="Hugging Face" src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-ffcc00"></a>
+<a href="https://huggingface.co/collections/pipenetwork/deepseek-v4-flash-mlx-6a6d407286c3ec95d72627ec"><img alt="Hugging Face" src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Collection-ffcc00"></a>
 <img alt="MLX" src="https://img.shields.io/badge/MLX-Apple%20Silicon-black">
 <img alt="Model" src="https://img.shields.io/badge/model-DeepSeek--V4--Flash%20304B-7c3aed">
 <img alt="Arch" src="https://img.shields.io/badge/arch-HyperConnections%20%2B%20MoE%20%2B%20MLA-blue">
@@ -29,7 +29,8 @@ A: 15 times 4 is 60. The answer is 60.
 
 ## 📦 Download a build
 
-Seven builds, all published under [`pipenetwork`](https://huggingface.co/pipenetwork).
+Seven builds — browse them as a
+[**🤗 collection**](https://huggingface.co/collections/pipenetwork/deepseek-v4-flash-mlx-6a6d407286c3ec95d72627ec), or pick from the table.
 Perplexity is teacher-forced over **wikitext-2-raw-v1 test**, 199,485 tokens in 195
 windows of 1024 — *identical windows for every build*.
 
