@@ -197,6 +197,31 @@ this repo. For builds near your memory ceiling, raise the wired limit once per b
 sudo sysctl iogpu.wired_limit_mb=400000   # adjust to your RAM
 ```
 
+### Serve it (OpenAI-compatible)
+
+```bash
+python scripts/serve.py /path/DeepSeek-V4-Flash-8bit --port 8080 --warmup
+```
+
+Serves `/v1/chat/completions`, `/v1/models` and `/health`, so any OpenAI-shaped client
+works. For [`hi`](https://github.com/PipeNetwork/hi):
+
+```toml
+[profiles.dsv4]
+provider = "ollama"                    # OpenAI wire format, no API key
+model    = "deepseek-v4-flash"
+base_url = "http://127.0.0.1:8080/v1"
+```
+
+Thinking mode comes from the request — an explicit `thinking_mode`, or OpenAI's
+`reasoning_effort` (`low|medium|high` → V4's `low|high|max`), or a model id ending
+`-thinking`. Reasoning is returned in a separate `reasoning_content` field and streamed
+as its own delta, so a client can render it apart from the answer.
+
+`--warmup` pages the weights in at startup; without it the first request pays that cost
+(80s vs 10s on a 304 GB build). Requests are serialised — one generation cache, hundreds
+of GB of weights.
+
 ### Chat, thinking modes and tool calls
 
 V4 is a *reasoning* model. Raw completion works but bypasses the chat protocol, which

@@ -75,6 +75,55 @@ def generate_completion(model, args, tok, prompt: str, max_new_tokens: int = 512
     return tok.decode(out), hit_eos, len(out)
 
 
+def stream_completion(model, args, tok, prompt: str, thinking_mode: str = "chat",
+                      max_new_tokens: int = 512, eos_id: int | None = None):
+    """Yield ``(kind, delta)`` as the turn is generated; ``kind`` is 'reasoning' or 'content'.
+
+    Deltas come from re-decoding the whole token list and diffing against what has
+    already been emitted, rather than decoding each token alone — a single BPE token
+    can be a partial UTF-8 sequence, and decoding it in isolation yields replacement
+    characters mid-word for anything non-ASCII.
+
+    In thinking mode the split point is the ``</think>`` marker: everything before it
+    is reasoning, everything after is the answer.
+
+    The final item is always ``("done", n_tokens)`` so a caller can tell truncation
+    from a natural stop — deltas and tokens are not one-to-one (a delta covers
+    whatever new text decoding produced), so counting yields would misreport it.
+    """
+    if eos_id is None:
+        eos_id = tok.convert_tokens_to_ids(E.eos_token)
+    ids = tok(prompt, add_special_tokens=False)["input_ids"]
+    cache = make_cache(args, bsz=1, max_seq_len=len(ids) + max_new_tokens + 8)
+
+    logits = model(mx.array([ids]), last_logit_only=True, cache=cache)
+    nxt = int(mx.argmax(logits[0, -1]).item())
+
+    out: list[int] = []
+    emitted = 0
+    in_reasoning = thinking_mode == "thinking"
+    for _ in range(max_new_tokens):
+        if nxt == eos_id:
+            break
+        out.append(nxt)
+        text = tok.decode(out)
+        if len(text) > emitted:
+            delta, emitted = text[emitted:], len(text)
+            if in_reasoning and E.thinking_end_token in text:
+                # the marker just completed — split this delta around it
+                head, _, tail = delta.partition(E.thinking_end_token)
+                if head:
+                    yield "reasoning", head
+                in_reasoning = False
+                if tail:
+                    yield "content", tail
+            else:
+                yield ("reasoning" if in_reasoning else "content"), delta
+        logits = model(mx.array([[nxt]]), last_logit_only=True, cache=cache)
+        nxt = int(mx.argmax(logits[0, -1]).item())
+    yield "done", len(out)
+
+
 def chat(model, args, tok, messages: list[dict], thinking_mode: str = "chat",
          reasoning_effort: str | None = None, max_new_tokens: int = 512,
          verbose: bool = False) -> dict:
